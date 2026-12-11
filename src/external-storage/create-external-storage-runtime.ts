@@ -93,6 +93,7 @@ export interface ExternalStorageRuntimeConfig {
   readonly previewLeaseMaximumSeconds?: number;
   readonly runtimeLifecycle?: RuntimeLifecycle;
   readonly serviceVersion?: string;
+  readonly sessionLifetimeMilliseconds?: number;
   readonly stagingCleanupPolicy?: StagingCleanupPolicy;
 }
 
@@ -178,6 +179,7 @@ export async function createExternalStorageRuntime(
       previewLeaseMaximumSeconds: config.previewLeaseMaximumSeconds,
       protectBootstrapAdministrator: false,
       repository,
+      sessionLifetimeMilliseconds: config.sessionLifetimeMilliseconds,
       staging,
       stagingCleanupPolicy,
     };

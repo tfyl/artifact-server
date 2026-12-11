@@ -11,6 +11,12 @@ import {
   maximumConfigurablePreviewLeaseSeconds,
   PreviewLeaseMaximumSecondsFromString,
 } from "../core/preview-lease-lifetime.js";
+import {
+  defaultSessionLifetimeHours,
+  maximumSessionLifetimeHours,
+  SessionLifetimeHoursFromString,
+  sessionLifetimeMillisecondsFromHours,
+} from "../core/session-lifetime.js";
 import {managedApiKeyCredentialPattern} from
   "../core/installation-identity.js";
 import {
@@ -103,6 +109,7 @@ export interface CompactRuntimeConfiguration {
   readonly port: number;
   readonly previewLeaseMaximumSeconds: number;
   readonly readinessWithdrawalMilliseconds: number;
+  readonly sessionLifetimeMilliseconds: number;
   readonly shutdownDeadlineMilliseconds: number;
   readonly stagingCleanupPolicy: StagingCleanupPolicy;
 }
@@ -128,6 +135,7 @@ export interface ExternalStorageRuntimeConfiguration {
   readonly postgresMaxConnections: number;
   readonly previewLeaseMaximumSeconds: number;
   readonly readinessWithdrawalMilliseconds: number;
+  readonly sessionLifetimeMilliseconds: number;
   readonly shutdownDeadlineMilliseconds: number;
   readonly stagingCleanupPolicy: StagingCleanupPolicy;
 }
@@ -264,6 +272,7 @@ export const parseCompactRuntimeConfiguration = Effect.fn(
       "ARTIFACT_SERVER_READINESS_WITHDRAWAL_MS",
       1_000,
     ),
+    sessionLifetimeMilliseconds: yield* parseSessionLifetime(input.environment),
     shutdownDeadlineMilliseconds: yield* parseMilliseconds(
       input.environment,
       "ARTIFACT_SERVER_SHUTDOWN_DEADLINE_MS",
@@ -343,6 +352,7 @@ export const parseExternalStorageRuntimeConfiguration = Effect.fn(
       "ARTIFACT_SERVER_READINESS_WITHDRAWAL_MS",
       1_000,
     ),
+    sessionLifetimeMilliseconds: yield* parseSessionLifetime(environment),
     shutdownDeadlineMilliseconds: yield* parseMilliseconds(
       environment,
       "ARTIFACT_SERVER_SHUTDOWN_DEADLINE_MS",
@@ -713,6 +723,22 @@ function parsePreviewLeaseMaximum(
       invalidValue(
         field,
         `${field} must be an integer from ${defaultPreviewLeaseSeconds} through ${maximumConfigurablePreviewLeaseSeconds}.`,
+      )),
+  );
+}
+
+function parseSessionLifetime(
+  environment: NodeJS.ProcessEnv,
+): Effect.Effect<number, RuntimeConfigurationError> {
+  const field = "ARTIFACT_SERVER_SESSION_LIFETIME_HOURS";
+  return Schema.decodeUnknownEffect(SessionLifetimeHoursFromString)(
+    environment[field] ?? String(defaultSessionLifetimeHours),
+  ).pipe(
+    Effect.map(sessionLifetimeMillisecondsFromHours),
+    Effect.catch(() =>
+      invalidValue(
+        field,
+        `${field} must be an integer from 1 through ${maximumSessionLifetimeHours}.`,
       )),
   );
 }
