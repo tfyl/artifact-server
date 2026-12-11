@@ -145,6 +145,15 @@ export interface IssueContentBootstrapCommand {
     | {readonly kind: "version"; readonly versionId: string};
 }
 
+/**
+ * Input for issuing one private-content bootstrap from a content host name, for
+ * a signed-in browser that opened the bare content link with no session.
+ */
+export interface IssueContentBootstrapForContentTokenCommand {
+  readonly contentToken: string;
+  readonly principal: Principal;
+}
+
 /** Input for exchanging a one-time bootstrap on its bound content host. */
 export interface ExchangeContentBootstrapCommand {
   readonly contentToken: string;
@@ -199,6 +208,9 @@ interface ContentAccessOperations {
   ) => Effect.Effect<IssuedContentSession, ContentAccessFailure>;
   readonly issueContentBootstrap: (
     command: IssueContentBootstrapCommand,
+  ) => Effect.Effect<IssuedContentBootstrap, ContentAccessFailure>;
+  readonly issueContentBootstrapForContentToken: (
+    command: IssueContentBootstrapForContentTokenCommand,
   ) => Effect.Effect<IssuedContentBootstrap, ContentAccessFailure>;
   readonly issuePreviewLease: (
     command: IssuePreviewLeaseCommand,
@@ -304,6 +316,30 @@ function makeContentAccessService(
       token: secret.token,
       versionId: target.id,
     };
+  });
+
+  const issueContentBootstrapForContentToken = Effect.fn(
+    "ContentAccessService.issueContentBootstrapForContentToken",
+  )(function*(command: IssueContentBootstrapForContentTokenCommand) {
+    // The empty path resolves the version's entry, so this finds any live
+    // version by its content token without reading file bytes. The ids it
+    // returns are then authorized exactly as an explicit version request.
+    const content = yield* dependencies.repository.findVersionContent(
+      command.contentToken,
+      "",
+      "none",
+    );
+    if (content === null) {
+      return yield* Effect.fail(
+        new VersionNotFound({message: "The saved version does not exist."}),
+      );
+    }
+    return yield* issueContentBootstrap({
+      artifactId: content.artifactId,
+      principal: command.principal,
+      projectId: content.projectId,
+      target: {kind: "version", versionId: content.versionId},
+    });
   });
 
   const issuePreviewLease = Effect.fn(
@@ -451,6 +487,7 @@ function makeContentAccessService(
     authorizeVersionContent,
     exchangeContentBootstrap,
     issueContentBootstrap,
+    issueContentBootstrapForContentToken,
     issuePreviewLease,
     resolvePublicArtifact,
   });
