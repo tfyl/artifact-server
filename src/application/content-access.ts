@@ -12,9 +12,15 @@ import {
   type AuthorizationDenied,
   ContentBootstrapRejected,
   ContentSessionRequired,
+  InvalidPreviewLeaseLifetime,
   VersionNotFound,
 } from "../core/errors.js";
 import type { Principal } from "../core/identity.js";
+import {
+  defaultPreviewLeaseMaximumSeconds,
+  defaultPreviewLeaseSeconds,
+  minimumPreviewLeaseSeconds,
+} from "../core/preview-lease-lifetime.js";
 import {
   accessSettings,
   type ContentBootstrapRecord,
@@ -102,6 +108,8 @@ export type VersionContentFallback = "entry" | "none";
 /** Dependencies used to construct private and public content access. */
 export interface ContentAccessDependencies {
   readonly clock: ApplicationClock;
+  /** Longest lifetime, in seconds, a preview lease request may ask for. */
+  readonly previewLeaseMaximumSeconds?: number | undefined;
   readonly repository: ContentAccessRepository;
   readonly secrets: ContentSecretProvider;
 }
@@ -156,6 +164,8 @@ export interface IssuePreviewLeaseCommand {
   readonly artifactId: string;
   readonly principal: Principal;
   readonly projectId: string | null;
+  /** Requested lease lifetime; null keeps the default lifetime. */
+  readonly ttlSeconds?: number | null;
   readonly versionId: string;
 }
 
@@ -172,6 +182,7 @@ export type ContentAccessFailure =
   | AuthorizationDenied
   | ContentBootstrapRejected
   | ContentSessionRequired
+  | InvalidPreviewLeaseLifetime
   | VersionNotFound
   | ArtifactRepositoryFailure
   | ProjectManagementFailure;
@@ -225,6 +236,8 @@ function makeContentAccessService(
   authorization: AuthorizationOperations,
   projects: ProjectManagementService["Service"],
 ): ContentAccessOperations {
+  const previewLeaseMaximumSeconds = dependencies.previewLeaseMaximumSeconds ??
+    defaultPreviewLeaseMaximumSeconds;
   const resolveAuthorizedTarget = Effect.fn(
     "ContentAccessService.resolveAuthorizedTarget",
   )(function*(command: IssueContentBootstrapCommand) {
@@ -296,6 +309,15 @@ function makeContentAccessService(
   const issuePreviewLease = Effect.fn(
     "ContentAccessService.issuePreviewLease",
   )(function*(command: IssuePreviewLeaseCommand) {
+    const leaseSeconds = command.ttlSeconds ?? defaultPreviewLeaseSeconds;
+    if (
+      leaseSeconds < minimumPreviewLeaseSeconds
+      || leaseSeconds > previewLeaseMaximumSeconds
+    ) {
+      return yield* Effect.fail(new InvalidPreviewLeaseLifetime({
+        message: `ttlSeconds must be an integer from ${minimumPreviewLeaseSeconds} through ${previewLeaseMaximumSeconds}.`,
+      }));
+    }
     const {artifact, project, target} = yield* resolveAuthorizedTarget({
       artifactId: command.artifactId,
       principal: command.principal,
@@ -313,7 +335,7 @@ function makeContentAccessService(
       {label: "preview-lease-token"},
     );
     const expiresAt = DateTime.formatIso(
-      DateTime.addDuration(now, contentSessionLifetimeMilliseconds),
+      DateTime.addDuration(now, leaseSeconds * 1_000),
     );
     yield* dependencies.repository.createPreviewLease({
       artifactId: artifact.id,

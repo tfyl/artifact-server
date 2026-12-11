@@ -184,6 +184,8 @@ export interface ApplicationAdapters {
     GitHistoryMirrorStore &
     PublicLinkInventoryStore &
     StagedUploadRepository;
+  /** Longest lifetime, in seconds, a preview lease request may ask for. */
+  readonly previewLeaseMaximumSeconds?: number | undefined;
   /** Absolute lifetime of a browser application session. */
   readonly sessionLifetimeMilliseconds?: number | undefined;
   readonly staging: StagingStore;
@@ -691,6 +693,7 @@ export function createApplicationLayer(
 
   const contentDependencies: ContentAccessDependencies = {
     clock,
+    previewLeaseMaximumSeconds: adapters.previewLeaseMaximumSeconds,
     repository: {
       createContentBootstrap: (command) =>
         Effect.tryPromise({

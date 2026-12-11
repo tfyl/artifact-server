@@ -322,6 +322,54 @@ describe("private content sessions", () => {
     expect(applicationRoute.status).toBe(404);
     expect((await fetchVersion(server, first.body.links.version)).status).toBe(401);
   });
+
+  test("preview lease lifetime: a request may ask for a bounded lifetime in an optional JSON body", async () => {
+    const published = await publishNew(server, installation, {
+      accessSetting: "account_required",
+      content: "<!doctype html><title>Lease lifetime</title>",
+      idempotencyKey: "preview-lease-lifetime",
+      name: "Preview lease lifetime fixture",
+    });
+    const endpoint = `${server.baseUrl}/api/v1/artifacts/${published.body.artifact.id}/versions/${published.body.version.id}/preview-leases?projectId=${published.body.artifact.projectId}`;
+    const issueWithoutBody = () => fetch(endpoint, {
+      headers: {Authorization: `Bearer ${installation.apiToken}`},
+      method: "POST",
+    });
+    const issue = (body: string) => fetch(endpoint, {
+      body,
+      headers: {
+        Authorization: `Bearer ${installation.apiToken}`,
+        "Content-Type": "application/json",
+      },
+      method: "POST",
+    });
+    const lifetimeSeconds = async (response: Response) => {
+      expect(response.status).toBe(201);
+      const lease = previewLeaseResponseSchema.parse(await response.json());
+      expect((await fetchVersion(server, lease.baseUrl)).status).toBe(200);
+      return Math.round((Date.parse(lease.expiresAt) - Date.now()) / 1_000);
+    };
+
+    expect(await lifetimeSeconds(await issueWithoutBody())).toBeCloseTo(900, -1);
+    expect(await lifetimeSeconds(await issue("{}"))).toBeCloseTo(900, -1);
+    expect(await lifetimeSeconds(await issue(JSON.stringify({ttlSeconds: 120}))))
+      .toBeCloseTo(120, -1);
+
+    const rejected = await Promise.all([901, 59].map(async (ttlSeconds) => {
+      const response = await issue(JSON.stringify({ttlSeconds}));
+      return {body: await response.json(), status: response.status};
+    }));
+    const rejection = {
+      body: {
+        error: {
+          code: "INVALID_INPUT",
+          message: "ttlSeconds must be an integer from 60 through 900.",
+        },
+      },
+      status: 400,
+    };
+    expect(rejected).toEqual([rejection, rejection]);
+  });
 });
 
 function requiredHeader(headers: Headers, name: string): string {

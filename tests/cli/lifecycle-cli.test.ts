@@ -170,6 +170,34 @@ describe("Artifact Server lifecycle CLI", () => {
         }),
       );
       expect(defaultLinkedFiles.linkedFiles).toBe("off");
+      expect(defaultLinkedFiles.previewLeaseMaximumSeconds).toBe(900);
+      const longPreviewLeases = await Effect.runPromise(
+        parseCompactRuntimeConfiguration({
+          dataDirectory,
+          environment: {
+            ...environment,
+            ARTIFACT_SERVER_PREVIEW_LEASE_MAX_SECONDS: "2592000",
+          },
+          hostname: "127.0.0.1",
+          port: "8787",
+        }),
+      );
+      expect(longPreviewLeases.previewLeaseMaximumSeconds).toBe(2_592_000);
+      await Promise.all(["899", "31536001", "3600.5", "forever"].map(
+        (invalidMaximum) =>
+          expect(Effect.runPromise(parseCompactRuntimeConfiguration({
+            dataDirectory,
+            environment: {
+              ...environment,
+              ARTIFACT_SERVER_PREVIEW_LEASE_MAX_SECONDS: invalidMaximum,
+            },
+            hostname: "127.0.0.1",
+            port: "8787",
+          }))).rejects.toMatchObject({
+            field: "ARTIFACT_SERVER_PREVIEW_LEASE_MAX_SECONDS",
+            reason: "invalid_value",
+          }),
+      ));
       expect(defaultLinkedFiles.linkRoots).toEqual([homedir()]);
       const linkedFilesEnabled = await Effect.runPromise(
         parseCompactRuntimeConfiguration({
@@ -433,6 +461,19 @@ describe("Artifact Server lifecycle CLI", () => {
         }),
       );
       expect(configuredPostgresPool.postgresMaxConnections).toBe(25);
+      expect(defaultPostgresPool.previewLeaseMaximumSeconds).toBe(900);
+      const externalLongPreviewLeases = await Effect.runPromise(
+        parseExternalStorageRuntimeConfiguration({
+          environment: {
+            ...externalConfigurationEnvironment(),
+            ARTIFACT_SERVER_PREVIEW_LEASE_MAX_SECONDS: "2592000",
+          },
+          hostname: "127.0.0.1",
+          port: "8787",
+        }),
+      );
+      expect(externalLongPreviewLeases.previewLeaseMaximumSeconds)
+        .toBe(2_592_000);
       await expect(Effect.runPromise(parseExternalStorageRuntimeConfiguration({
         environment: {
           ...externalConfigurationEnvironment(),

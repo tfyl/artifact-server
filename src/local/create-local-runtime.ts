@@ -108,6 +108,8 @@ export interface LocalRuntimeConfig {
   readonly observability?: boolean;
   readonly runtimeLifecycle?: RuntimeLifecycle;
   readonly installationId?: string;
+  /** Longest lifetime, in seconds, a preview lease request may ask for. */
+  readonly previewLeaseMaximumSeconds?: number;
   readonly serviceVersion?: string;
   readonly sessionLifetimeMilliseconds?: number;
   readonly stagingCleanupPolicy?: StagingCleanupPolicy;
@@ -236,6 +238,7 @@ export async function createLocalRuntime(
       }),
     protectBootstrapAdministrator:
       config.browserAccess.mode === browserAccessModes.localOwner,
+    previewLeaseMaximumSeconds: config.previewLeaseMaximumSeconds,
     repository,
     sessionLifetimeMilliseconds: config.sessionLifetimeMilliseconds,
     staging,

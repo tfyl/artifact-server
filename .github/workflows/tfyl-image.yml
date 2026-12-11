@@ -1,0 +1,97 @@
+name: Fork Image
+
+# Publishes the tfyl fork's OCI image to ghcr.io/<owner>/artifact-server for
+# tags such as v0.1.2-tfyl.1. It reuses the upstream image build
+# (scripts/build-oci-image.sh) and changes only the registry owner and tags.
+# Upstream's Tagged Release workflow ignores these tags because its version
+# and main-ancestry checks do not apply to fork releases.
+
+on:
+  push:
+    tags:
+      - "v*-tfyl.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build and publish fork OCI image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          version: 10.34.3
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.15.0
+          package-manager-cache: false
+      - name: Install dependencies without a cache
+        run: pnpm install --frozen-lockfile
+      - name: Prepare attestation-capable BuildKit
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx create \
+            --driver docker-container \
+            --driver-opt image=moby/buildkit@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8 \
+            --name artifact-server-release \
+            --use
+          docker buildx inspect --bootstrap
+      - name: Sign in to GHCR
+        env:
+          ARTIFACTSERVER_GITHUB_ACTOR: ${{ github.actor }}
+          ARTIFACTSERVER_GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          docker login ghcr.io
+          --username "$ARTIFACTSERVER_GITHUB_ACTOR"
+          --password-stdin
+          <<< "$ARTIFACTSERVER_GITHUB_TOKEN"
+      - name: Build and push fork image
+        env:
+          ARTIFACTSERVER_OWNER: ${{ github.repository_owner }}
+          ARTIFACTSERVER_REPOSITORY: ${{ github.repository }}
+          ARTIFACTSERVER_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${ARTIFACTSERVER_OWNER,,}/artifact-server"
+          export ARTIFACT_SERVER_IMAGE_PUSH=true
+          export ARTIFACT_SERVER_IMAGE_SOURCE="https://github.com/$ARTIFACTSERVER_REPOSITORY"
+          export ARTIFACT_SERVER_IMAGE_TAGS="$image:$ARTIFACTSERVER_TAG,$image:${ARTIFACTSERVER_TAG#v}"
+          pnpm package:oci release/image-work
+      - name: Verify published tags resolve to the built digest
+        env:
+          ARTIFACTSERVER_OWNER: ${{ github.repository_owner }}
+          ARTIFACTSERVER_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${ARTIFACTSERVER_OWNER,,}/artifact-server"
+          expected=$(jq --exit-status --raw-output '.imageIndexDigest' \
+            release/image-work/artifact-server-*.oci.tar.manifest.json)
+          for tag in "$ARTIFACTSERVER_TAG" "${ARTIFACTSERVER_TAG#v}"; do
+            actual="sha256:$(docker buildx imagetools inspect --raw \
+              "$image:$tag" | sha256sum | cut -d ' ' -f 1)"
+            if [[ "$actual" != "$expected" ]]; then
+              printf 'Published tag %s resolved to %s, expected %s.\n' \
+                "$tag" "$actual" "$expected" >&2
+              exit 1
+            fi
+          done
+          printf 'Image index: `%s@%s`\n' "$image" "$expected" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s@%s\n' "$image" "$expected"
