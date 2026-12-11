@@ -16,6 +16,8 @@ on:
   push:
     tags:
       - "v*"
+      # Fork image tags are published by tfyl-image.yml instead.
+      - "!v*-tfyl.*"
   workflow_dispatch:
     inputs:
       dry_run:
