@@ -89,6 +89,8 @@ export interface ExternalStorageRuntimeConfig {
   readonly mcpOAuthResource?: McpOAuthResourceConfiguration;
   readonly objectStorage: ObjectStorageProviderFactory;
   readonly postgresMaxConnections?: number;
+  /** Longest lifetime, in seconds, a preview lease request may ask for. */
+  readonly previewLeaseMaximumSeconds?: number;
   readonly runtimeLifecycle?: RuntimeLifecycle;
   readonly serviceVersion?: string;
   readonly stagingCleanupPolicy?: StagingCleanupPolicy;
@@ -173,6 +175,7 @@ export async function createExternalStorageRuntime(
       gitHistory: {read: () => applicationGitHistory.read()},
       interactiveIdentityProvider: config.interactiveIdentityProvider ?? null,
       localBootstrapCredential: config.localBootstrapCredential ?? null,
+      previewLeaseMaximumSeconds: config.previewLeaseMaximumSeconds,
       protectBootstrapAdministrator: false,
       repository,
       staging,

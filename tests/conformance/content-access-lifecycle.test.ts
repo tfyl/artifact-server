@@ -36,7 +36,14 @@ describe("content access lifecycle", () => {
     const databasePath = path.join(dataDirectory, "artifact-server.db");
     repository = new SqliteArtifactRepository(databasePath);
     identityRepository = new SqliteIdentityRepository(databasePath);
-    runtime = ManagedRuntime.make(createLocalApplicationLayer({
+    runtime = ManagedRuntime.make(createLocalApplicationLayer(
+      applicationAdapters(),
+    ));
+    await runtime.context();
+  });
+
+  function applicationAdapters() {
+    return {
       apiToken: Redacted.make("test-api-token"),
       blobs: new LocalBlobStore(path.join(dataDirectory, "blobs")),
       bootstrapAdministratorEmail: "admin@example.test",
@@ -53,9 +60,8 @@ describe("content access lifecycle", () => {
       protectBootstrapAdministrator: false,
       repository,
       staging: new LocalStagingStore(path.join(dataDirectory, "staging")),
-    }));
-    await runtime.context();
-  });
+    };
+  }
 
   afterEach(async () => {
     await runtime.dispose();
@@ -214,6 +220,78 @@ describe("content access lifecycle", () => {
           fallback: "entry",
           path: "",
           token: lease.token,
+        })
+      ));
+  });
+
+  test("preview lease lifetime: the default stays 15 minutes and a requested lifetime is bounded and enforced", async () => {
+    expect.hasAssertions();
+    await runtime.dispose();
+    runtime = ManagedRuntime.make(createLocalApplicationLayer({
+      ...applicationAdapters(),
+      previewLeaseMaximumSeconds: 30 * 24 * 60 * 60,
+    }));
+    const published = await publishPrivateArtifact(runtime);
+    const issueLease = (ttlSeconds: number | null) =>
+      ContentAccessService.use((contentAccess) =>
+        contentAccess.issuePreviewLease({
+          artifactId: published.artifact.id,
+          principal: testPrincipal,
+          projectId: null,
+          ttlSeconds,
+          versionId: published.version.id,
+        })
+      );
+    const issuedAt = clock.now().getTime();
+
+    const defaultLease = await runtime.runPromise(issueLease(null));
+    expect(Date.parse(defaultLease.expiresAt) - issuedAt).toBe(15 * 60 * 1_000);
+
+    const dayLease = await runtime.runPromise(issueLease(24 * 60 * 60));
+    expect(Date.parse(dayLease.expiresAt) - issuedAt)
+      .toBe(24 * 60 * 60 * 1_000);
+    const authorizeDayLease = ContentAccessService.use((contentAccess) =>
+      contentAccess.authorizePreviewContent({
+        fallback: "entry",
+        path: "",
+        token: dayLease.token,
+      })
+    );
+    clock.set(new Date(Date.parse(dayLease.expiresAt) - 1));
+    expect((await runtime.runPromise(authorizeDayLease))?.versionId)
+      .toBe(published.version.id);
+    clock.set(new Date(dayLease.expiresAt));
+    await expectFailure("ContentSessionRequired", authorizeDayLease);
+
+    await expectFailure("InvalidPreviewLeaseLifetime",
+      issueLease(30 * 24 * 60 * 60 + 1));
+    await expectFailure("InvalidPreviewLeaseLifetime", issueLease(59));
+  });
+
+  test("preview lease lifetime: without a configured maximum a request cannot exceed 15 minutes", async () => {
+    expect.hasAssertions();
+    const published = await publishPrivateArtifact(runtime);
+    const lease = await runtime.runPromise(
+      ContentAccessService.use((contentAccess) =>
+        contentAccess.issuePreviewLease({
+          artifactId: published.artifact.id,
+          principal: testPrincipal,
+          projectId: null,
+          ttlSeconds: 15 * 60,
+          versionId: published.version.id,
+        })
+      ),
+    );
+    expect(Date.parse(lease.expiresAt) - clock.now().getTime())
+      .toBe(15 * 60 * 1_000);
+    await expectFailure("InvalidPreviewLeaseLifetime",
+      ContentAccessService.use((contentAccess) =>
+        contentAccess.issuePreviewLease({
+          artifactId: published.artifact.id,
+          principal: testPrincipal,
+          projectId: null,
+          ttlSeconds: 15 * 60 + 1,
+          versionId: published.version.id,
         })
       ));
   });

@@ -165,6 +165,12 @@ export class ContentSessionRequired extends Schema.TaggedError<ContentSessionReq
   messageField,
 ) {}
 
+/** A preview lease request asks for a lifetime outside the server's bounds. */
+export class InvalidPreviewLeaseLifetime extends Schema.TaggedError<InvalidPreviewLeaseLifetime>()(
+  "InvalidPreviewLeaseLifetime",
+  messageField,
+) {}
+
 /** The requested saved version does not exist on the named artifact. */
 export class VersionNotFound extends Schema.TaggedError<VersionNotFound>()(
   "VersionNotFound",
@@ -494,6 +500,7 @@ const artifactServerFailureSchema = Schema.Union([
   InvalidArtifactTags,
   InvalidIdempotencyKey,
   InvalidPagination,
+  InvalidPreviewLeaseLifetime,
   EmptyManifest,
   MissingManifestEntry,
   InvalidManifestFile,

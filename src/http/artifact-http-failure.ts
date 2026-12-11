@@ -55,6 +55,8 @@ export function artifactServerFailureResponse(failure: ArtifactServerFailure) {
     case "InvalidManifestFile":
     case "UploadedFileMismatch":
       return {code: errorCodes.invalidInput, message: failure.message, status: 422};
+    case "InvalidPreviewLeaseLifetime":
+      return {code: errorCodes.invalidInput, message: failure.message, status: 400};
     case "InvalidManifestPath":
       return {code: errorCodes.invalidManifestPath, message: failure.message, status: 422};
     case "IdempotencyConflict":

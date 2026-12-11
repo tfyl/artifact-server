@@ -163,6 +163,9 @@ const accessSettingSchema = z.enum([
 ]);
 const artifactTagsSchema = z.array(z.string()).default([]);
 const projectIdSchema = z.string().trim().min(1).max(200);
+const previewLeaseRequestSchema = z.object({
+  ttlSeconds: z.number().int().optional(),
+}).strict();
 const createProjectSchema = z.object({
   name: z.string().trim().min(1).max(120),
 }).strict();
@@ -2310,7 +2313,12 @@ export function createHttpApp(
 
   app.post(
     "/api/v1/artifacts/:artifactId/versions/:versionId/preview-leases",
+    boundedJsonBody,
     async (context) => {
+      const bodyText = await context.req.text();
+      const body = bodyText.trim() === ""
+        ? {}
+        : previewLeaseRequestSchema.parse(JSON.parse(bodyText));
       const issued = await runHttpApplicationEffect(
         context,
         dependencies,
@@ -2319,6 +2327,7 @@ export function createHttpApp(
             artifactId: context.req.param("artifactId"),
             principal: context.get("principal"),
             projectId: requestedProjectId(context),
+            ttlSeconds: body.ttlSeconds ?? null,
             versionId: context.req.param("versionId"),
           })
         ),

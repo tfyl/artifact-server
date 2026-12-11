@@ -108,6 +108,8 @@ export interface LocalRuntimeConfig {
   readonly observability?: boolean;
   readonly runtimeLifecycle?: RuntimeLifecycle;
   readonly installationId?: string;
+  /** Longest lifetime, in seconds, a preview lease request may ask for. */
+  readonly previewLeaseMaximumSeconds?: number;
   readonly serviceVersion?: string;
   readonly stagingCleanupPolicy?: StagingCleanupPolicy;
   /** Overrides the compiled web bundle directory; used by tests. */
@@ -235,6 +237,7 @@ export async function createLocalRuntime(
       }),
     protectBootstrapAdministrator:
       config.browserAccess.mode === browserAccessModes.localOwner,
+    previewLeaseMaximumSeconds: config.previewLeaseMaximumSeconds,
     repository,
     staging,
     stagingCleanupPolicy,

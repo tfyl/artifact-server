@@ -5,6 +5,12 @@ import path from "node:path";
 
 import {Effect, Option, Redacted, Schema} from "effect";
 import {getDomain} from "tldts";
+import {
+  defaultPreviewLeaseMaximumSeconds,
+  defaultPreviewLeaseSeconds,
+  maximumConfigurablePreviewLeaseSeconds,
+  PreviewLeaseMaximumSecondsFromString,
+} from "../core/preview-lease-lifetime.js";
 import {managedApiKeyCredentialPattern} from
   "../core/installation-identity.js";
 import {
@@ -95,6 +101,7 @@ export interface CompactRuntimeConfiguration {
   readonly linkedFiles: "off" | "on";
   readonly linkRoots: readonly string[];
   readonly port: number;
+  readonly previewLeaseMaximumSeconds: number;
   readonly readinessWithdrawalMilliseconds: number;
   readonly shutdownDeadlineMilliseconds: number;
   readonly stagingCleanupPolicy: StagingCleanupPolicy;
@@ -119,6 +126,7 @@ export interface ExternalStorageRuntimeConfiguration {
   readonly objectStorage: ObjectStorageProviderFactory;
   readonly port: number;
   readonly postgresMaxConnections: number;
+  readonly previewLeaseMaximumSeconds: number;
   readonly readinessWithdrawalMilliseconds: number;
   readonly shutdownDeadlineMilliseconds: number;
   readonly stagingCleanupPolicy: StagingCleanupPolicy;
@@ -248,6 +256,9 @@ export const parseCompactRuntimeConfiguration = Effect.fn(
     linkedFiles: yield* parseLinkedFilesMode(input.environment),
     linkRoots: yield* parseLinkRoots(input.environment),
     port: yield* parsePort(input.port),
+    previewLeaseMaximumSeconds: yield* parsePreviewLeaseMaximum(
+      input.environment,
+    ),
     readinessWithdrawalMilliseconds: yield* parseMilliseconds(
       input.environment,
       "ARTIFACT_SERVER_READINESS_WITHDRAWAL_MS",
@@ -326,6 +337,7 @@ export const parseExternalStorageRuntimeConfiguration = Effect.fn(
     objectStorage: configuredObjectStorage.factory,
     port: yield* parsePort(input.port),
     postgresMaxConnections: yield* parsePostgresMaxConnections(environment),
+    previewLeaseMaximumSeconds: yield* parsePreviewLeaseMaximum(environment),
     readinessWithdrawalMilliseconds: yield* parseMilliseconds(
       environment,
       "ARTIFACT_SERVER_READINESS_WITHDRAWAL_MS",
@@ -688,6 +700,21 @@ function parseMilliseconds(
     );
   }
   return Effect.succeed(milliseconds);
+}
+
+function parsePreviewLeaseMaximum(
+  environment: NodeJS.ProcessEnv,
+): Effect.Effect<number, RuntimeConfigurationError> {
+  const field = "ARTIFACT_SERVER_PREVIEW_LEASE_MAX_SECONDS";
+  return Schema.decodeUnknownEffect(PreviewLeaseMaximumSecondsFromString)(
+    environment[field] ?? String(defaultPreviewLeaseMaximumSeconds),
+  ).pipe(
+    Effect.catch(() =>
+      invalidValue(
+        field,
+        `${field} must be an integer from ${defaultPreviewLeaseSeconds} through ${maximumConfigurablePreviewLeaseSeconds}.`,
+      )),
+  );
 }
 
 function parsePostgresMaxConnections(
