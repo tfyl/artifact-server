@@ -233,6 +233,15 @@ const contentSessionTokenSchema = z
 const contentBootstrapQueryParameter = "__artifact_bootstrap";
 const contentSessionCookieName = "__Host-artifact_content";
 const loopbackContentSessionCookieName = "artifact_content";
+// Set on a content host when it sends a browser to sign in, and cleared by the
+// bootstrap exchange. A navigation that comes back still carrying it and still
+// without a session gets the plain 401, so a browser that refuses the content
+// cookie stops after one round instead of looping.
+const contentLoginAttemptCookieName = "__Host-artifact_content_login";
+const loopbackContentLoginAttemptCookieName = "artifact_content_login";
+const contentLoginAttemptMaxAgeSeconds = 60;
+/** App route that turns a signed-in browser into a content session. */
+const contentLoginRoutePrefix = "/auth/content/";
 const linkArtifactSchema = z.object({
   name: z.string().trim().min(1).max(200).optional(),
   path: z.string().min(1).max(4_096),
@@ -1081,6 +1090,63 @@ export function createHttpApp(
     context.header("Cache-Control", "private, no-store");
     context.header("Referrer-Policy", "no-referrer");
     return context.redirect(completed.returnTo, 303);
+  });
+
+  // A content host sends a browser here when it opens a private version with
+  // no content session (see contentLoginRedirect). The browser's own
+  // application session is the credential: no API key or bearer is read, and
+  // the bootstrap is issued only after the same project and artifact checks as
+  // POST .../versions/:versionId/content-sessions. The redirect target is built
+  // from the configured content domain and the validated token, never from the
+  // request, so this cannot redirect off the installation. A cross-site page
+  // that navigates a member here only opens a version that member can already
+  // read, in their own browser.
+  app.get(`${contentLoginRoutePrefix}:contentToken`, async (context) => {
+    if (dependencies.browserAccess.mode !== browserAccessModes.privateTeam) {
+      return context.notFound();
+    }
+    const parsedToken = contentTokenSchema.safeParse(
+      context.req.param("contentToken"),
+    );
+    if (
+      !parsedToken.success
+      || isPreviewLeaseToken(parsedToken.data)
+      || isLiveContentToken(parsedToken.data)
+      || !isBrowserDocumentNavigation(context.req.raw.headers)
+    ) {
+      return context.notFound();
+    }
+    const destinationPath = requestedContentPath(context);
+    context.header("Cache-Control", "private, no-store");
+    context.header("Referrer-Policy", "no-referrer");
+    const principal = await applicationSessionPrincipal(context, dependencies);
+    if (principal === null) {
+      const requestUrl = new URL(context.req.url);
+      const login = new URLSearchParams({
+        returnTo: `${requestUrl.pathname}${requestUrl.search}`,
+      });
+      return context.redirect(`/auth/login?${login.toString()}`, 302);
+    }
+    const issued = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ContentAccessService.use((contentAccess) =>
+        contentAccess.issueContentBootstrapForContentToken({
+          contentToken: parsedToken.data,
+          principal,
+        })
+      ),
+    );
+    return context.redirect(
+      contentBootstrapBrowserUrl(
+        responseApplicationUrl(context, dependencies),
+        dependencies.contentDomain,
+        issued.contentToken,
+        Redacted.value(issued.token),
+        destinationPath,
+      ),
+      303,
+    );
   });
 
   app.get("/api/v1/session", (context) =>
@@ -3576,20 +3642,30 @@ async function serveVersionContent(
   if (requestedPath === null) {
     return versionNotFoundResponse();
   }
-  const content = await runHttpApplicationEffect(
-    context,
-    dependencies,
-    ContentAccessService.use((contentAccess) =>
-      contentAccess.authorizeVersionContent({
-        contentToken,
-        fallback: permitsSpaEntryFallback(context.req.raw.headers)
-          ? "entry"
-          : "none",
-        path: requestedPath,
-        sessionToken: contentSessionToken(cookieHeader),
-      })
-    ),
-  );
+  let content: VersionContent | null;
+  try {
+    content = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      ContentAccessService.use((contentAccess) =>
+        contentAccess.authorizeVersionContent({
+          contentToken,
+          fallback: permitsSpaEntryFallback(context.req.raw.headers)
+            ? "entry"
+            : "none",
+          path: requestedPath,
+          sessionToken: contentSessionToken(cookieHeader),
+        })
+      ),
+    );
+  } catch (error) {
+    const login = error instanceof Error && isArtifactServerFailure(error)
+        && error._tag === "ContentSessionRequired"
+      ? contentLoginRedirect(context, requestUrl, contentToken, requestedPath, dependencies)
+      : null;
+    if (login === null) throw error;
+    return login;
+  }
   if (content === null) {
     return versionNotFoundResponse();
   }
@@ -4035,21 +4111,126 @@ async function exchangeContentBootstrap(
       })
     ),
   );
+  const secureCookies = usesSecureContentCookie(requestUrl);
+  const headers = new Headers({
+    "Cache-Control": "private, no-store",
+    "Content-Security-Policy":
+      "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "Content-Type": "text/html; charset=utf-8",
+    "Referrer-Policy": "no-referrer",
+  });
+  headers.append(
+    "Set-Cookie",
+    contentSessionCookie(
+      Redacted.value(issued.token),
+      issued.expiresAt,
+      secureCookies,
+    ),
+  );
+  if (hasContentLoginAttempt(context.req.header("cookie"))) {
+    headers.append("Set-Cookie", contentLoginAttemptCookie(secureCookies, 0));
+  }
   return new Response(contentSessionExchangeHtml(destinationPath), {
-    headers: {
-      "Cache-Control": "private, no-store",
-      "Content-Security-Policy":
-        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-      "Content-Type": "text/html; charset=utf-8",
-      "Referrer-Policy": "no-referrer",
-      "Set-Cookie": contentSessionCookie(
-        Redacted.value(issued.token),
-        issued.expiresAt,
-        usesSecureContentCookie(requestUrl),
-      ),
-    },
+    headers,
     status: 200,
   });
+}
+
+/**
+ * Send a top-level browser navigation that lacks a content session to the
+ * application's sign-in route, which issues a bootstrap for this version and
+ * sends the browser back. Returns null (keep the 401) for anything else:
+ * fetches, subresources, frames, HEAD, local-owner installs, installs with no
+ * configured application origin, and a second miss within one attempt.
+ */
+function contentLoginRedirect(
+  context: Context<HttpEnvironment>,
+  requestUrl: URL,
+  contentToken: string,
+  manifestPath: string,
+  dependencies: HttpAppDependencies,
+): Response | null {
+  if (
+    context.req.method !== "GET"
+    || dependencies.browserAccess.mode !== browserAccessModes.privateTeam
+    || dependencies.trustedApplicationOrigin === null
+    || !isBrowserDocumentNavigation(context.req.raw.headers)
+    || hasContentLoginAttempt(context.req.header("cookie"))
+  ) {
+    return null;
+  }
+  const loginUrl = new URL(
+    `${contentLoginRoutePrefix}${contentToken}`,
+    dependencies.trustedApplicationOrigin,
+  );
+  if (manifestPath !== "") {
+    loginUrl.search = new URLSearchParams({path: manifestPath}).toString();
+  }
+  return new Response(null, {
+    headers: {
+      "Cache-Control": "private, no-store",
+      Location: loginUrl.toString(),
+      "Referrer-Policy": "no-referrer",
+      "Set-Cookie": contentLoginAttemptCookie(
+        usesSecureContentCookie(requestUrl),
+        contentLoginAttemptMaxAgeSeconds,
+      ),
+    },
+    status: 302,
+  });
+}
+
+function contentLoginAttemptCookie(secure: boolean, maxAgeSeconds: number): string {
+  const name = secure
+    ? contentLoginAttemptCookieName
+    : loopbackContentLoginAttemptCookieName;
+  const secureAttribute = secure ? "; Secure" : "";
+  return `${name}=1; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly${secureAttribute}; SameSite=Lax`;
+}
+
+function hasContentLoginAttempt(cookieHeader: string | undefined): boolean {
+  if (cookieHeader === undefined) return false;
+  return cookieHeader.split(";").some((pair) => {
+    const name = pair.slice(0, Math.max(pair.indexOf("="), 0)).trim();
+    return name === contentLoginAttemptCookieName
+      || name === loopbackContentLoginAttemptCookieName;
+  });
+}
+
+/**
+ * Read the browser's application session for a route outside /api. Returns
+ * null when there is none or it is no longer valid, so the caller can send the
+ * browser to sign in.
+ */
+async function applicationSessionPrincipal(
+  context: Context<HttpEnvironment>,
+  dependencies: HttpAppDependencies,
+): Promise<Principal | null> {
+  const parsedSession = sessionTokenSchema.safeParse(
+    getCookie(context, applicationCookieNames(dependencies).session),
+  );
+  if (!parsedSession.success) return null;
+  try {
+    const authenticated = await runHttpApplicationEffect(
+      context,
+      dependencies,
+      AuthenticationService.use((authentication) =>
+        authentication.authenticateApplicationSession(
+          Redacted.make(parsedSession.data, {label: "application-session"}),
+        )
+      ),
+    );
+    return authenticated.principal;
+  } catch (error) {
+    if (
+      error instanceof Error
+      && isArtifactServerFailure(error)
+      && error._tag === "AuthenticationRequired"
+    ) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 function contentSessionExchangeHtml(destinationPath: string): string {
